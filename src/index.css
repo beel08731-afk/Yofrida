@@ -222,7 +222,9 @@
   }
 
   /* Amber accents */
-  html.dark .bg-amber-50 {
+  html.dark .bg-amber-50,
+  html.dark .bg-amber-50\/70,
+  html.dark .hover\:bg-amber-50:hover {
     background-color: rgba(245, 158, 11, 0.16);
   }
 
