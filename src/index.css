@@ -1,5 +1,7 @@
 @import "tailwindcss";
 
+@custom-variant dark (&:where(.dark, .dark *));
+
 @theme {
   --font-sans: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
   --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, monospace;
@@ -30,15 +32,250 @@
   padding-bottom: env(safe-area-inset-bottom, 0px);
 }
 
+/* Dark mode theme (screen only so printing stays crisp black-on-white) */
+@media screen {
+  html.dark {
+    color-scheme: dark;
+  }
+
+  html.dark,
+  html.dark body {
+    background-color: #0b1120;
+    color: #e2e8f0;
+  }
+
+  /* Neutral surfaces */
+  html.dark .bg-white {
+    background-color: #111827;
+  }
+
+  html.dark .bg-white\/95 {
+    background-color: rgba(17, 24, 39, 0.95);
+  }
+
+  html.dark .bg-slate-50 {
+    background-color: #0b1120;
+  }
+
+  html.dark .bg-slate-50\/60,
+  html.dark .bg-slate-50\/70,
+  html.dark .bg-slate-50\/80,
+  html.dark .bg-slate-50\/90 {
+    background-color: rgba(30, 41, 59, 0.55);
+  }
+
+  html.dark .bg-slate-100 {
+    background-color: #1e293b;
+  }
+
+  html.dark .bg-slate-100 .bg-white {
+    background-color: #334155;
+    color: #f8fafc;
+  }
+
+  html.dark .bg-slate-200 {
+    background-color: #334155;
+  }
+
+  html.dark .bg-slate-900 {
+    background-color: #0f766e;
+  }
+
+  html.dark .hover\:bg-slate-800:hover {
+    background-color: #115e59;
+  }
+
+  html.dark .bg-slate-900\/50 {
+    background-color: rgba(2, 6, 23, 0.72);
+  }
+
+  /* Hover surfaces */
+  html.dark .hover\:bg-slate-50:hover,
+  html.dark .hover\:bg-slate-50\/70:hover,
+  html.dark .hover\:bg-slate-100:hover {
+    background-color: #1e293b;
+  }
+
+  html.dark .hover\:bg-red-50:hover,
+  html.dark .hover\:bg-red-100:hover {
+    background-color: rgba(220, 38, 38, 0.2);
+  }
+
+  /* Neutral borders & dividers */
+  html.dark .border-slate-100 {
+    border-color: #1e293b;
+  }
+
+  html.dark .border-slate-200 {
+    border-color: #273449;
+  }
+
+  html.dark .border-slate-300 {
+    border-color: #334155;
+  }
+
+  html.dark .border-slate-400 {
+    border-color: #475569;
+  }
+
+  html.dark .divide-slate-100 > :not([hidden]) ~ :not([hidden]) {
+    border-color: #1e293b;
+  }
+
+  html.dark .divide-slate-200 > :not([hidden]) ~ :not([hidden]) {
+    border-color: #273449;
+  }
+
+  /* Neutral text hierarchy */
+  html.dark .text-slate-900 {
+    color: #f8fafc;
+  }
+
+  html.dark .text-slate-800 {
+    color: #e2e8f0;
+  }
+
+  html.dark .text-slate-700 {
+    color: #cbd5e1;
+  }
+
+  html.dark .text-slate-600 {
+    color: #94a3b8;
+  }
+
+  html.dark .text-slate-500 {
+    color: #94a3b8;
+  }
+
+  html.dark .text-slate-400 {
+    color: #64748b;
+  }
+
+  html.dark .hover\:text-slate-900:hover {
+    color: #f8fafc;
+  }
+
+  html.dark .placeholder\:text-slate-400::placeholder {
+    color: #64748b;
+  }
+
+  /* Form controls readability */
+  html.dark input:not([type="checkbox"]):not([type="radio"]):not([type="file"]),
+  html.dark select,
+  html.dark textarea {
+    background-color: #0f172a;
+    color: #f1f5f9;
+    border-color: #334155;
+  }
+
+  html.dark select option {
+    background-color: #0f172a;
+    color: #f1f5f9;
+  }
+
+  /* Teal accents */
+  html.dark .bg-teal-50,
+  html.dark .bg-teal-50\/70 {
+    background-color: rgba(15, 118, 110, 0.22);
+  }
+
+  html.dark .bg-teal-50\/25,
+  html.dark .bg-teal-50\/30,
+  html.dark .bg-teal-50\/40,
+  html.dark .bg-teal-50\/50 {
+    background-color: rgba(15, 118, 110, 0.14);
+  }
+
+  html.dark .bg-teal-100 {
+    background-color: rgba(15, 118, 110, 0.3);
+  }
+
+  html.dark .border-teal-100,
+  html.dark .border-teal-200,
+  html.dark .border-teal-300,
+  html.dark .border-teal-400 {
+    border-color: rgba(45, 212, 191, 0.35);
+  }
+
+  html.dark .text-teal-700,
+  html.dark .text-teal-800 {
+    color: #5eead4;
+  }
+
+  html.dark .text-teal-900,
+  html.dark .text-teal-950 {
+    color: #ccfbf1;
+  }
+
+  /* Emerald accents */
+  html.dark .bg-emerald-50 {
+    background-color: rgba(16, 185, 129, 0.16);
+  }
+
+  html.dark .border-emerald-200 {
+    border-color: rgba(52, 211, 153, 0.35);
+  }
+
+  html.dark .text-emerald-700,
+  html.dark .text-emerald-800 {
+    color: #6ee7b7;
+  }
+
+  /* Amber accents */
+  html.dark .bg-amber-50 {
+    background-color: rgba(245, 158, 11, 0.16);
+  }
+
+  html.dark .border-amber-200,
+  html.dark .border-amber-300 {
+    border-color: rgba(251, 191, 36, 0.35);
+  }
+
+  html.dark .text-amber-700,
+  html.dark .text-amber-800,
+  html.dark .text-amber-900 {
+    color: #fcd34d;
+  }
+
+  /* Red accents */
+  html.dark .bg-red-50,
+  html.dark .bg-red-50\/50,
+  html.dark .bg-red-50\/60 {
+    background-color: rgba(239, 68, 68, 0.16);
+  }
+
+  html.dark .bg-red-100 {
+    background-color: rgba(239, 68, 68, 0.25);
+  }
+
+  html.dark .border-red-200 {
+    border-color: rgba(248, 113, 113, 0.35);
+  }
+
+  html.dark .text-red-600,
+  html.dark .text-red-700,
+  html.dark .text-red-800,
+  html.dark .text-red-900 {
+    color: #fca5a5;
+  }
+
+  /* Indigo / Sky accents */
+  html.dark .text-indigo-700 {
+    color: #a5b4fc;
+  }
+}
+
 @media print {
   @page {
     size: A4 portrait;
     margin: 12mm;
   }
 
+  html,
   body {
     background: #ffffff !important;
     color: #0f172a !important;
+    color-scheme: light !important;
   }
 
   .no-print {

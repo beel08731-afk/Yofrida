@@ -5,20 +5,23 @@ import {
   Copy,
   Download,
   KeyRound,
+  Loader2,
   UserPlus,
 } from 'lucide-react';
+import { AppState } from '../types';
 import {
   UserAccount,
-  createAccount,
+  createAccountCloud,
   loadAccounts,
-  loginWithCode,
+  loginWithCodeCloud,
   setActiveAccountId,
 } from '../utils/auth';
 import { YofridaMark } from './YofridaMark';
 import { PWAInstallButton } from './PWAInstallButton';
+import { ThemeToggle } from './ThemeToggle';
 
 interface WelcomeAuthScreenProps {
-  onAuthenticated: (account: UserAccount) => void;
+  onAuthenticated: (account: UserAccount, initialState?: AppState) => void;
 }
 
 export const WelcomeAuthScreen: React.FC<WelcomeAuthScreenProps> = ({
@@ -32,7 +35,9 @@ export const WelcomeAuthScreen: React.FC<WelcomeAuthScreenProps> = ({
   // Create account flow
   const [username, setUsername] = useState('');
   const [createError, setCreateError] = useState('');
+  const [isCreating, setIsCreating] = useState(false);
   const [createdAccount, setCreatedAccount] = useState<UserAccount | null>(null);
+  const [createdSynced, setCreatedSynced] = useState(true);
   const [copiedCode, setCopiedCode] = useState(false);
   const [confirmedSaved, setConfirmedSaved] = useState(false);
 
@@ -40,18 +45,26 @@ export const WelcomeAuthScreen: React.FC<WelcomeAuthScreenProps> = ({
   const [loginCode, setLoginCode] = useState('');
   const [loginUsername, setLoginUsername] = useState('');
   const [loginError, setLoginError] = useState('');
+  const [isLoggingIn, setIsLoggingIn] = useState(false);
 
-  const handleCreateSubmit = (e: React.FormEvent) => {
+  const handleCreateSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isCreating) return;
     setCreateError('');
-    const result = createAccount(username);
-    if (!result.ok) {
-      setCreateError(result.error);
-      return;
+    setIsCreating(true);
+    try {
+      const result = await createAccountCloud(username);
+      if (!result.ok) {
+        setCreateError(result.error);
+        return;
+      }
+      setCreatedAccount(result.account);
+      setCreatedSynced(result.synced);
+      setConfirmedSaved(false);
+      setCopiedCode(false);
+    } finally {
+      setIsCreating(false);
     }
-    setCreatedAccount(result.account);
-    setConfirmedSaved(false);
-    setCopiedCode(false);
   };
 
   const handleCopyCode = async () => {
@@ -83,7 +96,7 @@ export const WelcomeAuthScreen: React.FC<WelcomeAuthScreenProps> = ({
       `Código: ${createdAccount.code}`,
       `Fecha de creación: ${new Date(createdAccount.createdAt).toLocaleString('es-AR')}`,
       '',
-      'Guardá este código en un lugar seguro para volver a ingresar si cerrás sesión.',
+      'Guardá este código en un lugar seguro para volver a ingresar desde cualquier dispositivo.',
     ].join('\n');
     const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
     const url = URL.createObjectURL(blob);
@@ -102,21 +115,28 @@ export const WelcomeAuthScreen: React.FC<WelcomeAuthScreenProps> = ({
     onAuthenticated(createdAccount);
   };
 
-  const handleLoginSubmit = (e: React.FormEvent) => {
+  const handleLoginSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isLoggingIn) return;
     setLoginError('');
-    const result = loginWithCode(loginCode, loginUsername);
-    if (!result.ok) {
-      setLoginError(result.error);
-      return;
+    setIsLoggingIn(true);
+    try {
+      const result = await loginWithCodeCloud(loginCode, loginUsername);
+      if (!result.ok) {
+        setLoginError(result.error);
+        return;
+      }
+      onAuthenticated(result.account, result.state);
+    } finally {
+      setIsLoggingIn(false);
     }
-    onAuthenticated(result.account);
   };
 
   return (
     <div className="min-h-screen bg-slate-50 flex flex-col justify-between px-4 py-8 sm:py-12">
-      <div className="mx-auto flex w-full max-w-md justify-end">
+      <div className="mx-auto flex w-full max-w-md items-center justify-end gap-2">
         <PWAInstallButton compact />
+        <ThemeToggle compact />
       </div>
 
       <main className="mx-auto w-full max-w-md py-6">
@@ -139,7 +159,7 @@ export const WelcomeAuthScreen: React.FC<WelcomeAuthScreenProps> = ({
               Cuenta creada para {createdAccount.username}
             </h2>
             <p className="mt-1.5 text-sm text-slate-600">
-              Guardá este código único. Lo vas a necesitar para recuperar tu cuenta si cerrás sesión.
+              Guardá este código único. Con él vas a poder abrir tu cuenta desde cualquier celular o computadora.
             </p>
 
             <div className="mt-5 rounded-xl border border-teal-200 bg-teal-50/70 p-4 text-center">
@@ -148,11 +168,17 @@ export const WelcomeAuthScreen: React.FC<WelcomeAuthScreenProps> = ({
               </p>
               <p
                 data-testid="recovery-code"
-                className="mt-2 select-all font-mono text-2xl font-semibold tracking-wider text-teal-950 tabular-nums sm:text-3xl"
+                className="mt-2 select-all font-mono text-xl font-semibold tracking-wider text-teal-950 tabular-nums sm:text-2xl"
               >
                 {createdAccount.code}
               </p>
             </div>
+
+            {!createdSynced && (
+              <p className="mt-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
+                Cuenta creada sin conexión. Se guardará en la nube automáticamente apenas vuelvas a tener internet.
+              </p>
+            )}
 
             <div className="mt-3 grid grid-cols-2 gap-2">
               <button
@@ -199,11 +225,12 @@ export const WelcomeAuthScreen: React.FC<WelcomeAuthScreenProps> = ({
             <div className="mb-5 grid grid-cols-2 gap-1 rounded-lg bg-slate-100 p-1">
               <button
                 type="button"
+                disabled={isCreating || isLoggingIn}
                 onClick={() => {
                   setMode('create');
                   setLoginError('');
                 }}
-                className={`inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-md px-3 text-sm font-medium transition-colors cursor-pointer ${
+                className={`inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-md px-3 text-sm font-medium transition-colors cursor-pointer disabled:opacity-60 ${
                   mode === 'create'
                     ? 'bg-white text-slate-900 shadow-xs'
                     : 'text-slate-600 hover:text-slate-900'
@@ -214,11 +241,12 @@ export const WelcomeAuthScreen: React.FC<WelcomeAuthScreenProps> = ({
               </button>
               <button
                 type="button"
+                disabled={isCreating || isLoggingIn}
                 onClick={() => {
                   setMode('login');
                   setCreateError('');
                 }}
-                className={`inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-md px-3 text-sm font-medium transition-colors cursor-pointer ${
+                className={`inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-md px-3 text-sm font-medium transition-colors cursor-pointer disabled:opacity-60 ${
                   mode === 'login'
                     ? 'bg-white text-slate-900 shadow-xs'
                     : 'text-slate-600 hover:text-slate-900'
@@ -249,10 +277,11 @@ export const WelcomeAuthScreen: React.FC<WelcomeAuthScreenProps> = ({
                     placeholder="Ej: Cocina, Laura, Administración..."
                     autoComplete="username"
                     required
-                    className="w-full min-h-[46px] rounded-lg border border-slate-300 bg-white px-3.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-teal-600 focus:outline-none focus:ring-2 focus:ring-teal-600/20"
+                    disabled={isCreating}
+                    className="w-full min-h-[46px] rounded-lg border border-slate-300 bg-white px-3.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-teal-600 focus:outline-none focus:ring-2 focus:ring-teal-600/20 disabled:opacity-60"
                   />
                   <p className="mt-1.5 text-xs text-slate-500">
-                    Al crear tu cuenta vas a recibir un código único para volver a ingresar si cerrás sesión.
+                    Al crear tu cuenta vas a recibir un código único para entrar desde cualquier dispositivo.
                   </p>
                 </div>
 
@@ -267,10 +296,20 @@ export const WelcomeAuthScreen: React.FC<WelcomeAuthScreenProps> = ({
 
                 <button
                   type="submit"
-                  className="flex w-full min-h-[46px] items-center justify-center gap-2 rounded-lg bg-teal-700 px-4 text-sm font-semibold text-white transition-colors hover:bg-teal-800 cursor-pointer"
+                  disabled={isCreating}
+                  className="flex w-full min-h-[46px] items-center justify-center gap-2 rounded-lg bg-teal-700 px-4 text-sm font-semibold text-white transition-colors hover:bg-teal-800 disabled:cursor-not-allowed disabled:opacity-70 cursor-pointer"
                 >
-                  <span>Crear cuenta y obtener código</span>
-                  <ArrowRight className="h-4 w-4" />
+                  {isCreating ? (
+                    <>
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                      <span>Creando cuenta...</span>
+                    </>
+                  ) : (
+                    <>
+                      <span>Crear cuenta y obtener código</span>
+                      <ArrowRight className="h-4 w-4" />
+                    </>
+                  )}
                 </button>
               </form>
             ) : (
@@ -290,11 +329,15 @@ export const WelcomeAuthScreen: React.FC<WelcomeAuthScreenProps> = ({
                       setLoginCode(e.target.value.toUpperCase());
                       if (loginError) setLoginError('');
                     }}
-                    placeholder="YOF-XXXX-XXXX"
+                    placeholder="YOF-XXXX-XXXX-XXXX"
                     autoCapitalize="characters"
                     required
-                    className="w-full min-h-[46px] rounded-lg border border-slate-300 bg-white px-3.5 font-mono text-base font-medium tracking-wider text-slate-900 placeholder:text-slate-400 focus:border-teal-600 focus:outline-none focus:ring-2 focus:ring-teal-600/20"
+                    disabled={isLoggingIn}
+                    className="w-full min-h-[46px] rounded-lg border border-slate-300 bg-white px-3.5 font-mono text-base font-medium tracking-wider text-slate-900 placeholder:text-slate-400 focus:border-teal-600 focus:outline-none focus:ring-2 focus:ring-teal-600/20 disabled:opacity-60"
                   />
+                  <p className="mt-1.5 text-xs text-slate-500">
+                    Funciona desde cualquier celular o PC con tu código (también códigos anteriores).
+                  </p>
                 </div>
 
                 <div>
@@ -314,7 +357,8 @@ export const WelcomeAuthScreen: React.FC<WelcomeAuthScreenProps> = ({
                     }}
                     placeholder="Para confirmar tu cuenta"
                     autoComplete="username"
-                    className="w-full min-h-[44px] rounded-lg border border-slate-300 bg-white px-3.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-teal-600 focus:outline-none focus:ring-2 focus:ring-teal-600/20"
+                    disabled={isLoggingIn}
+                    className="w-full min-h-[44px] rounded-lg border border-slate-300 bg-white px-3.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-teal-600 focus:outline-none focus:ring-2 focus:ring-teal-600/20 disabled:opacity-60"
                   />
                 </div>
 
@@ -329,19 +373,21 @@ export const WelcomeAuthScreen: React.FC<WelcomeAuthScreenProps> = ({
 
                 <button
                   type="submit"
-                  className="flex w-full min-h-[46px] items-center justify-center gap-2 rounded-lg bg-slate-900 px-4 text-sm font-semibold text-white transition-colors hover:bg-slate-800 cursor-pointer"
+                  disabled={isLoggingIn}
+                  className="flex w-full min-h-[46px] items-center justify-center gap-2 rounded-lg bg-slate-900 px-4 text-sm font-semibold text-white transition-colors hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-70 cursor-pointer"
                 >
-                  <span>Ingresar a mi cuenta</span>
-                  <ArrowRight className="h-4 w-4" />
+                  {isLoggingIn ? (
+                    <>
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                      <span>Buscando cuenta...</span>
+                    </>
+                  ) : (
+                    <>
+                      <span>Ingresar a mi cuenta</span>
+                      <ArrowRight className="h-4 w-4" />
+                    </>
+                  )}
                 </button>
-
-                {existingCount > 0 && (
-                  <p className="text-center text-xs text-slate-500">
-                    {existingCount === 1
-                      ? 'Hay 1 cuenta guardada en este dispositivo.'
-                      : `Hay ${existingCount} cuentas guardadas en este dispositivo.`}
-                  </p>
-                )}
               </form>
             )}
           </section>
@@ -349,7 +395,7 @@ export const WelcomeAuthScreen: React.FC<WelcomeAuthScreenProps> = ({
       </main>
 
       <footer className="mx-auto text-center text-xs text-slate-400">
-        Funciona offline · Los datos se guardan en este dispositivo
+        Funciona offline · Sincronización en la nube con tu código
       </footer>
     </div>
   );

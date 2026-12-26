@@ -20,6 +20,7 @@ import {
   getCoursesForCategory,
   getUnitPrice,
 } from '../../utils/ledger';
+import { CurrencyInput } from '../CurrencyInput';
 
 interface CobrosPagosTabProps {
   state: AppState;
@@ -44,7 +45,7 @@ export const CobrosPagosTab: React.FC<CobrosPagosTabProps> = ({
   const [concept, setConcept] = useState<PaymentConcept>('Ticket Diario');
   const [quantity, setQuantity] = useState<number>(1);
   const [method, setMethod] = useState<PaymentMethod>('Efectivo');
-  const [amountStr, setAmountStr] = useState<string>('');
+  const [amount, setAmount] = useState<number>(0);
   const [note, setNote] = useState<string>('');
   const [feedback, setFeedback] = useState<string>('');
 
@@ -103,14 +104,13 @@ export const CobrosPagosTab: React.FC<CobrosPagosTabProps> = ({
   );
 
   useEffect(() => {
-    setAmountStr(String(autoAmount));
+    setAmount(autoAmount);
   }, [autoAmount]);
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedPerson || !date) return;
-    const numericAmount = Math.round(Number(amountStr) || 0);
-    if (numericAmount < 0) return;
+    const numericAmount = Math.max(0, Math.round(amount || 0));
 
     onAddPayment({
       id: generateId('pay'),
@@ -320,16 +320,12 @@ export const CobrosPagosTab: React.FC<CobrosPagosTabProps> = ({
             <label htmlFor="pay-amount" className="mb-1 block text-xs font-medium text-slate-600">
               Importe Cobrado ($ ARS)
             </label>
-            <input
+            <CurrencyInput
               id="pay-amount"
-              type="number"
-              min="0"
-              step="1"
-              inputMode="numeric"
-              value={amountStr}
-              onChange={(e) => setAmountStr(e.target.value)}
+              value={amount}
+              onChange={setAmount}
               required
-              className="w-full min-h-[44px] rounded-lg border border-slate-300 bg-white px-3 font-mono text-base font-semibold text-slate-900 tabular-nums"
+              className="w-full min-h-[44px] rounded-lg border border-slate-300 bg-white px-3 font-mono text-base font-semibold text-slate-900 tabular-nums focus:border-teal-600 focus:outline-none focus:ring-2 focus:ring-teal-600/20"
             />
             <p className="mt-1 text-xs text-slate-500 tabular-nums">
               {effectiveCategory} · {formatARS(unitPrice)} × {quantity} = {formatARS(autoAmount)}

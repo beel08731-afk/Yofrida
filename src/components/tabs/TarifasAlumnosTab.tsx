@@ -24,6 +24,7 @@ import {
 } from '../../utils/export';
 import { ParsedYofridaWorkbook } from '../../utils/excelImport';
 import { ExcelImportCard } from '../ExcelImportCard';
+import { CurrencyInput } from '../CurrencyInput';
 
 interface TarifasAlumnosTabProps {
   state: AppState;
@@ -71,14 +72,13 @@ export const TarifasAlumnosTab: React.FC<TarifasAlumnosTabProps> = ({
   const handleTariffChange = (
     cat: Categoria,
     field: 'ticketCash' | 'ticketTransfer' | 'passCash' | 'passTransfer',
-    value: string
+    num: number
   ) => {
-    const num = Math.max(0, Math.round(Number(value) || 0));
     setTariffDraft((prev) => ({
       ...prev,
       [cat]: {
         ...prev[cat],
-        [field]: num,
+        [field]: Math.max(0, Math.round(num)),
       },
     }));
   };
@@ -194,14 +194,11 @@ export const TarifasAlumnosTab: React.FC<TarifasAlumnosTabProps> = ({
                       ['ticketCash', 'ticketTransfer', 'passCash', 'passTransfer'] as const
                     ).map((field) => (
                       <td key={field} className="px-3 py-2">
-                        <input
-                          type="number"
-                          min="0"
-                          step="100"
-                          inputMode="numeric"
-                          aria-label={`${cat} ${field}`}
+                        <CurrencyInput
+                          ariaLabel={`${cat} ${field}`}
                           value={tariffDraft[cat][field]}
-                          onChange={(e) => handleTariffChange(cat, field, e.target.value)}
+                          onChange={(nextNum) => handleTariffChange(cat, field, nextNum)}
+                          maxValue={10000000}
                           className="w-full min-h-[40px] rounded-md border border-slate-300 bg-white px-2.5 font-mono text-sm font-medium text-slate-900 tabular-nums focus:border-teal-600 focus:outline-none focus:ring-2 focus:ring-teal-600/20"
                         />
                       </td>

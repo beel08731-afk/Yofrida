@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   BarChart3,
   Check,
@@ -7,6 +7,7 @@ import {
   CreditCard,
   KeyRound,
   LogOut,
+  RefreshCw,
   Settings,
   Users,
   Wallet,
@@ -24,10 +25,24 @@ import {
 import {
   UserAccount,
   getActiveAccount,
+  isOfflineOrNetworkError,
   loadAccountAppState,
   saveAccountAppState,
   setActiveAccountId,
+  upsertLocalAccount,
 } from './utils/auth';
+import {
+  fetchCloudWorkspace,
+  hashRecoveryCode,
+  syncAttendanceDay,
+  syncFullStateToCloud,
+  syncPaymentDelete,
+  syncPaymentUpsert,
+  syncPersonDelete,
+  syncPersonUpsert,
+  syncWorkspaceMeta,
+} from './utils/cloudSync';
+import { testConnection } from './lib/firebase';
 import {
   ParsedYofridaWorkbook,
   applyExcelImport,
@@ -37,6 +52,7 @@ import { getTodayISO } from './utils/format';
 import { YofridaMark } from './components/YofridaMark';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { OfflineIndicator } from './components/OfflineIndicator';
+import { ThemeToggle } from './components/ThemeToggle';
 import { WelcomeAuthScreen } from './components/WelcomeAuthScreen';
 import { CierreDiarioTab } from './components/tabs/CierreDiarioTab';
 import { RegistroDiarioTab } from './components/tabs/RegistroDiarioTab';
@@ -71,6 +87,19 @@ export default function App() {
   const [selectedDate, setSelectedDate] = useState<string>(() => getTodayISO());
   const [showAccountModal, setShowAccountModal] = useState(false);
   const [copiedCode, setCopiedCode] = useState(false);
+  const [isSyncingNow, setIsSyncingNow] = useState(false);
+  const [syncMessage, setSyncMessage] = useState<string | null>(null);
+
+  const stateRef = useRef<AppState>(state);
+  const codeHashRef = useRef<string | null>(account?.codeHash || null);
+
+  useEffect(() => {
+    stateRef.current = state;
+  }, [state]);
+
+  useEffect(() => {
+    testConnection();
+  }, []);
 
   useEffect(() => {
     if (account) {
@@ -78,17 +107,131 @@ export default function App() {
     }
   }, [account, state]);
 
-  const handleAuthenticated = (nextAccount: UserAccount) => {
-    setState(loadAccountAppState(nextAccount.id));
+  // Resolve codeHash and migrate legacy local/offline accounts to cloud once online
+  useEffect(() => {
+    if (!account) {
+      codeHashRef.current = null;
+      return;
+    }
+
+    let cancelled = false;
+    (async () => {
+      try {
+        const hash = account.codeHash || (await hashRecoveryCode(account.code));
+        if (cancelled) return;
+        codeHashRef.current = hash;
+
+        if (!account.codeHash || account.pendingCloudSync) {
+          const cloud = await fetchCloudWorkspace(hash);
+          if (cancelled) return;
+          if (!cloud) {
+            await syncFullStateToCloud(hash, account.username, stateRef.current);
+          }
+          const updated: UserAccount = {
+            ...account,
+            codeHash: hash,
+            pendingCloudSync: false,
+          };
+          upsertLocalAccount(updated);
+          if (!cancelled) setAccount(updated);
+        }
+      } catch (err) {
+        if (!isOfflineOrNetworkError(err)) {
+          console.error('Error verifying cloud workspace:', err);
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [account?.id]);
+
+  const getCodeHash = useCallback(async (): Promise<string | null> => {
+    if (!account) return null;
+    if (codeHashRef.current) return codeHashRef.current;
+    const hash = account.codeHash || (await hashRecoveryCode(account.code));
+    codeHashRef.current = hash;
+    return hash;
+  }, [account]);
+
+  const runCloudTask = useCallback((task: () => Promise<void>) => {
+    task().catch((err) => {
+      if (!isOfflineOrNetworkError(err)) {
+        console.error('Cloud sync failed:', err);
+      }
+    });
+  }, []);
+
+  const handleManualSync = async () => {
+    if (!account || isSyncingNow) return;
+    setIsSyncingNow(true);
+    setSyncMessage(null);
+    try {
+      const hash = await getCodeHash();
+      if (!hash) return;
+
+      if (account.pendingCloudSync) {
+        await syncFullStateToCloud(hash, account.username, stateRef.current, {
+          replacePeople: true,
+          replaceAttendance: true,
+          replacePayments: true,
+        });
+        const updated: UserAccount = { ...account, codeHash: hash, pendingCloudSync: false };
+        upsertLocalAccount(updated);
+        setAccount(updated);
+        setSyncMessage('Cuenta subida y sincronizada en la nube.');
+        return;
+      }
+
+      const cloud = await fetchCloudWorkspace(hash);
+      if (cloud) {
+        setState(cloud.state);
+        saveAccountAppState(account.id, cloud.state);
+        const updated: UserAccount = {
+          ...account,
+          username: cloud.username,
+          codeHash: hash,
+          pendingCloudSync: false,
+        };
+        upsertLocalAccount(updated);
+        setAccount(updated);
+        setSyncMessage('Datos actualizados desde la nube.');
+      } else {
+        await syncFullStateToCloud(hash, account.username, stateRef.current);
+        const updated: UserAccount = { ...account, codeHash: hash, pendingCloudSync: false };
+        upsertLocalAccount(updated);
+        setAccount(updated);
+        setSyncMessage('Respaldo inicial creado en la nube.');
+      }
+    } catch (err) {
+      if (isOfflineOrNetworkError(err)) {
+        setSyncMessage('Sin conexión. Tus datos siguen guardados en este dispositivo.');
+      } else {
+        setSyncMessage('No se pudo sincronizar ahora. Intentá nuevamente.');
+      }
+    } finally {
+      setIsSyncingNow(false);
+    }
+  };
+
+  const handleAuthenticated = (nextAccount: UserAccount, initialState?: AppState) => {
+    const loadedState = initialState || loadAccountAppState(nextAccount.id);
+    setState(loadedState);
+    stateRef.current = loadedState;
+    codeHashRef.current = nextAccount.codeHash || null;
     setAccount(nextAccount);
     setActiveTab('config');
+    setSyncMessage(null);
   };
 
   const handleLogout = () => {
     setActiveAccountId(null);
     setAccount(null);
+    codeHashRef.current = null;
     setShowAccountModal(false);
     setCopiedCode(false);
+    setSyncMessage(null);
   };
 
   const handleCopyAccountCode = async () => {
@@ -114,20 +257,25 @@ export default function App() {
     personId: string,
     code: AttendanceCode
   ) => {
-    setState((prev) => {
-      const dayMap = { ...(prev.attendance[dateISO] || {}) };
-      if (code === '-') {
-        delete dayMap[personId];
-      } else {
-        dayMap[personId] = code;
-      }
-      return {
-        ...prev,
-        attendance: {
-          ...prev.attendance,
-          [dateISO]: dayMap,
-        },
-      };
+    const prev = stateRef.current;
+    const dayMap = { ...(prev.attendance[dateISO] || {}) };
+    if (code === '-') {
+      delete dayMap[personId];
+    } else {
+      dayMap[personId] = code;
+    }
+    const nextState: AppState = {
+      ...prev,
+      attendance: {
+        ...prev.attendance,
+        [dateISO]: dayMap,
+      },
+    };
+    stateRef.current = nextState;
+    setState(nextState);
+    runCloudTask(async () => {
+      const hash = await getCodeHash();
+      if (hash) await syncAttendanceDay(hash, dateISO, dayMap);
     });
   };
 
@@ -136,6 +284,10 @@ export default function App() {
       ...prev,
       payments: [...prev.payments, payment],
     }));
+    runCloudTask(async () => {
+      const hash = await getCodeHash();
+      if (hash) await syncPaymentUpsert(hash, payment);
+    });
   };
 
   const handleDeletePayment = (paymentId: string) => {
@@ -143,28 +295,57 @@ export default function App() {
       ...prev,
       payments: prev.payments.filter((p) => p.id !== paymentId),
     }));
+    runCloudTask(async () => {
+      const hash = await getCodeHash();
+      if (hash) await syncPaymentDelete(hash, paymentId);
+    });
   };
 
   const handleSetDebtMethod = (personId: string, method: PaymentMethod) => {
-    setState((prev) => ({
-      ...prev,
+    const nextState: AppState = {
+      ...stateRef.current,
       debtMethodByPerson: {
-        ...prev.debtMethodByPerson,
+        ...stateRef.current.debtMethodByPerson,
         [personId]: method,
       },
-    }));
+    };
+    setState(nextState);
+    if (account) {
+      runCloudTask(async () => {
+        const hash = await getCodeHash();
+        if (hash) await syncWorkspaceMeta(hash, nextState, account.username);
+      });
+    }
   };
 
   const handleUpdateTariffs = (tariffs: TariffsMap) => {
-    setState((prev) => ({ ...prev, tariffs }));
+    const nextState: AppState = { ...stateRef.current, tariffs };
+    setState(nextState);
+    if (account) {
+      runCloudTask(async () => {
+        const hash = await getCodeHash();
+        if (hash) await syncWorkspaceMeta(hash, nextState, account.username);
+      });
+    }
   };
 
   const handleUpdateCycleLabel = (cycleLabel: string) => {
-    setState((prev) => ({ ...prev, cycleLabel }));
+    const nextState: AppState = { ...stateRef.current, cycleLabel };
+    setState(nextState);
+    if (account) {
+      runCloudTask(async () => {
+        const hash = await getCodeHash();
+        if (hash) await syncWorkspaceMeta(hash, nextState, account.username);
+      });
+    }
   };
 
   const handleAddPerson = (person: Person) => {
     setState((prev) => ({ ...prev, people: [...prev.people, person] }));
+    runCloudTask(async () => {
+      const hash = await getCodeHash();
+      if (hash) await syncPersonUpsert(hash, person);
+    });
   };
 
   const handleUpdatePerson = (updated: Person) => {
@@ -172,6 +353,10 @@ export default function App() {
       ...prev,
       people: prev.people.map((p) => (p.id === updated.id ? updated : p)),
     }));
+    runCloudTask(async () => {
+      const hash = await getCodeHash();
+      if (hash) await syncPersonUpsert(hash, updated);
+    });
   };
 
   const handleDeletePerson = (personId: string) => {
@@ -179,30 +364,71 @@ export default function App() {
       ...prev,
       people: prev.people.filter((p) => p.id !== personId),
     }));
+    runCloudTask(async () => {
+      const hash = await getCodeHash();
+      if (hash) await syncPersonDelete(hash, personId);
+    });
   };
 
   const handleImportExcelWorkbook = (
     parsed: ParsedYofridaWorkbook,
     mode: 'replace' | 'merge'
   ) => {
-    setState((prev) => applyExcelImport(prev, parsed, mode));
+    const nextState = applyExcelImport(stateRef.current, parsed, mode);
+    setState(nextState);
     // Jump selectedDate to the most recent recorded date from the imported Excel if available
     if (parsed.attendanceDates.length > 0) {
       setSelectedDate(parsed.attendanceDates[parsed.attendanceDates.length - 1]);
+    }
+    if (account) {
+      runCloudTask(async () => {
+        const hash = await getCodeHash();
+        if (hash) {
+          await syncFullStateToCloud(hash, account.username, nextState, {
+            replacePeople: mode === 'replace',
+            replaceAttendance: mode === 'replace',
+            replacePayments: mode === 'replace',
+          });
+        }
+      });
     }
   };
 
   const handleImportState = (nextState: AppState) => {
     setState(nextState);
+    if (account) {
+      runCloudTask(async () => {
+        const hash = await getCodeHash();
+        if (hash) {
+          await syncFullStateToCloud(hash, account.username, nextState, {
+            replacePeople: true,
+            replaceAttendance: true,
+            replacePayments: true,
+          });
+        }
+      });
+    }
   };
 
   const handleResetCycleMovements = () => {
-    setState((prev) => ({
-      ...prev,
+    const nextState: AppState = {
+      ...stateRef.current,
       attendance: {},
       payments: [],
       debtMethodByPerson: {},
-    }));
+    };
+    setState(nextState);
+    if (account) {
+      runCloudTask(async () => {
+        const hash = await getCodeHash();
+        if (hash) {
+          await syncFullStateToCloud(hash, account.username, nextState, {
+            replaceAttendance: true,
+            replacePayments: true,
+          });
+        }
+      });
+    }
   };
 
   if (!account) {
@@ -250,8 +476,9 @@ export default function App() {
           })}
         </nav>
 
-        <div className="space-y-3 border-t border-slate-100 p-4">
+        <div className="space-y-2.5 border-t border-slate-100 p-4">
           <PWAInstallButton />
+          <ThemeToggle fullWidth />
 
           <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-2.5">
             <p className="truncate text-xs font-semibold text-slate-900">
@@ -279,7 +506,7 @@ export default function App() {
           </div>
 
           <p className="text-[11px] text-slate-400">
-            Guardado offline · {state.people.length} registros
+            Offline + Nube · {state.people.length} registros
           </p>
         </div>
       </aside>
@@ -294,9 +521,13 @@ export default function App() {
         </div>
         <div className="flex items-center gap-2 shrink-0">
           <PWAInstallButton compact />
+          <ThemeToggle compact />
           <button
             type="button"
-            onClick={() => setShowAccountModal(true)}
+            onClick={() => {
+              setSyncMessage(null);
+              setShowAccountModal(true);
+            }}
             aria-label="Ver cuenta y código de recuperación"
             className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 text-xs font-medium text-slate-800 hover:bg-slate-100 whitespace-nowrap cursor-pointer"
           >
@@ -423,12 +654,24 @@ export default function App() {
 
             <div className="mt-4 rounded-xl border border-teal-200 bg-teal-50/70 p-4 text-center">
               <p className="text-xs font-medium text-teal-800">
-                Código para volver a ingresar
+                Código para entrar desde cualquier dispositivo
               </p>
-              <p className="mt-1.5 select-all font-mono text-2xl font-semibold tracking-wider text-teal-950 tabular-nums">
+              <p className="mt-1.5 select-all font-mono text-xl font-semibold tracking-wider text-teal-950 tabular-nums">
                 {account.code}
               </p>
             </div>
+
+            {account.pendingCloudSync && (
+              <p className="mt-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
+                Esta cuenta todavía no terminó de subirse a la nube. Tocá &quot;Sincronizar ahora&quot; cuando tengas conexión.
+              </p>
+            )}
+
+            {syncMessage && (
+              <p className="mt-3 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-700">
+                {syncMessage}
+              </p>
+            )}
 
             <div className="mt-4 flex flex-col gap-2">
               <button
@@ -438,6 +681,15 @@ export default function App() {
               >
                 {copiedCode ? <Check className="h-4 w-4" /> : <Copy className="h-4 w-4" />}
                 <span>{copiedCode ? 'Código copiado' : 'Copiar código'}</span>
+              </button>
+              <button
+                type="button"
+                disabled={isSyncingNow}
+                onClick={handleManualSync}
+                className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-lg border border-slate-300 bg-white px-4 text-sm font-medium text-slate-800 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-60 cursor-pointer"
+              >
+                <RefreshCw className={`h-4 w-4 ${isSyncingNow ? 'animate-spin' : ''}`} />
+                <span>{isSyncingNow ? 'Sincronizando...' : 'Sincronizar ahora'}</span>
               </button>
               <button
                 type="button"

@@ -1,11 +1,19 @@
 import { AppState } from '../types';
 import { buildSeedState, migrateAppState } from '../data/seed';
 import { generateId } from './format';
+import {
+  createCloudWorkspace,
+  fetchCloudWorkspace,
+  hashRecoveryCode,
+  syncFullStateToCloud,
+} from './cloudSync';
 
 export interface UserAccount {
   id: string;
   username: string;
   code: string;
+  codeHash?: string;
+  pendingCloudSync?: boolean;
   createdAt: string;
 }
 
@@ -35,15 +43,47 @@ export function normalizeCode(raw: string): string {
   return raw.toUpperCase().replace(/[^A-Z0-9]/g, '');
 }
 
+export function formatRecoveryCodeDisplay(raw: string): string {
+  const clean = normalizeCode(raw);
+  if (clean.startsWith('YOF') && clean.length === 15) {
+    return `YOF-${clean.slice(3, 7)}-${clean.slice(7, 11)}-${clean.slice(11, 15)}`;
+  }
+  if (clean.startsWith('YOF') && clean.length === 11) {
+    return `YOF-${clean.slice(3, 7)}-${clean.slice(7, 11)}`;
+  }
+  return raw.trim().toUpperCase();
+}
+
 export function generateRecoveryCode(existingAccounts: UserAccount[]): string {
   const used = new Set(existingAccounts.map((a) => normalizeCode(a.code)));
   for (let attempt = 0; attempt < 20; attempt++) {
-    const candidate = `YOF-${generateSegment(4)}-${generateSegment(4)}`;
+    const candidate = `YOF-${generateSegment(4)}-${generateSegment(4)}-${generateSegment(4)}`;
     if (!used.has(normalizeCode(candidate))) {
       return candidate;
     }
   }
-  return `YOF-${generateSegment(4)}-${Date.now().toString(36).toUpperCase().slice(-4)}`;
+  return `YOF-${generateSegment(4)}-${generateSegment(4)}-${Date.now().toString(36).toUpperCase().slice(-4)}`;
+}
+
+export function isOfflineOrNetworkError(error: unknown): boolean {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return true;
+  }
+  const msg = (error instanceof Error ? error.message : String(error)).toLowerCase();
+  const code =
+    typeof error === 'object' && error !== null && 'code' in error
+      ? String((error as { code?: unknown }).code || '').toLowerCase()
+      : '';
+  return (
+    code === 'unavailable' ||
+    code === 'deadline-exceeded' ||
+    code === 'network-request-failed' ||
+    msg.includes('client is offline') ||
+    msg.includes('unavailable') ||
+    msg.includes('network') ||
+    msg.includes('failed to fetch') ||
+    msg.includes('offline')
+  );
 }
 
 export function loadAccounts(): UserAccount[] {
@@ -63,6 +103,22 @@ function saveAccounts(accounts: UserAccount[]): void {
   } catch {
     // ignore storage quota issues
   }
+}
+
+export function upsertLocalAccount(account: UserAccount): UserAccount[] {
+  const accounts = loadAccounts();
+  const normCode = normalizeCode(account.code);
+  const idx = accounts.findIndex(
+    (a) => a.id === account.id || normalizeCode(a.code) === normCode
+  );
+  let next: UserAccount[];
+  if (idx >= 0) {
+    next = accounts.map((a, i) => (i === idx ? { ...a, ...account } : a));
+  } else {
+    next = [...accounts, account];
+  }
+  saveAccounts(next);
+  return next;
 }
 
 export function getActiveAccount(): UserAccount | null {
@@ -88,9 +144,13 @@ export function setActiveAccountId(accountId: string | null): void {
   }
 }
 
-export function createAccount(
+export type CreateAccountResult =
+  | { ok: true; account: UserAccount; synced: boolean }
+  | { ok: false; error: string };
+
+export async function createAccountCloud(
   usernameInput: string
-): { ok: true; account: UserAccount } | { ok: false; error: string } {
+): Promise<CreateAccountResult> {
   const username = usernameInput.trim();
   if (username.length < 2) {
     return { ok: false, error: 'Elegí un nombre de usuario de al menos 2 caracteres.' };
@@ -110,47 +170,158 @@ export function createAccount(
     };
   }
 
+  const code = generateRecoveryCode(accounts);
+  const codeHash = await hashRecoveryCode(code);
+  const initialState = buildSeedState();
+
+  let synced = false;
+  try {
+    await createCloudWorkspace(codeHash, username, initialState);
+    synced = true;
+  } catch (error) {
+    if (!isOfflineOrNetworkError(error)) {
+      console.error('Error creating cloud workspace:', error);
+      return {
+        ok: false,
+        error: 'No pudimos registrar tu cuenta en la nube. Intentá nuevamente en unos segundos.',
+      };
+    }
+  }
+
   const account: UserAccount = {
     id: generateId('usr'),
     username,
-    code: generateRecoveryCode(accounts),
+    code,
+    codeHash,
+    pendingCloudSync: !synced,
     createdAt: new Date().toISOString(),
   };
 
-  const nextAccounts = [...accounts, account];
-  saveAccounts(nextAccounts);
+  saveAccounts([...accounts, account]);
+  saveAccountAppState(account.id, initialState);
 
-  return { ok: true, account };
+  return { ok: true, account, synced };
 }
 
-export function loginWithCode(
+export type LoginAccountResult =
+  | {
+      ok: true;
+      account: UserAccount;
+      state: AppState;
+      source: 'cloud' | 'migrated' | 'offline';
+    }
+  | { ok: false; error: string };
+
+export async function loginWithCodeCloud(
   codeInput: string,
   usernameInput?: string
-): { ok: true; account: UserAccount } | { ok: false; error: string } {
+): Promise<LoginAccountResult> {
   const cleanCode = normalizeCode(codeInput);
-  if (!cleanCode) {
-    return { ok: false, error: 'Ingresá tu código de recuperación.' };
+  if (cleanCode.length < 6) {
+    return { ok: false, error: 'Ingresá tu código de recuperación completo.' };
   }
-  const accounts = loadAccounts();
-  const match = accounts.find((a) => normalizeCode(a.code) === cleanCode);
-  if (!match) {
+
+  const trimmedUsername = (usernameInput || '').trim();
+  const codeHash = await hashRecoveryCode(cleanCode);
+  const localAccounts = loadAccounts();
+  const localMatch = localAccounts.find((a) => normalizeCode(a.code) === cleanCode) || null;
+
+  try {
+    const cloud = await fetchCloudWorkspace(codeHash);
+
+    if (cloud) {
+      if (
+        trimmedUsername.length > 0 &&
+        cloud.username.toLowerCase() !== trimmedUsername.toLowerCase()
+      ) {
+        return {
+          ok: false,
+          error: 'El nombre de usuario no coincide con ese código de acceso.',
+        };
+      }
+
+      const account: UserAccount = {
+        id: localMatch ? localMatch.id : generateId('usr'),
+        username: cloud.username,
+        code: localMatch ? localMatch.code : formatRecoveryCodeDisplay(codeInput),
+        codeHash,
+        pendingCloudSync: false,
+        createdAt: localMatch ? localMatch.createdAt : new Date().toISOString(),
+      };
+
+      upsertLocalAccount(account);
+      saveAccountAppState(account.id, cloud.state);
+      setActiveAccountId(account.id);
+
+      return { ok: true, account, state: cloud.state, source: 'cloud' };
+    }
+
+    // Not found in cloud: if it exists locally on this device (legacy pre-cloud account), migrate it up!
+    if (localMatch) {
+      if (
+        trimmedUsername.length > 0 &&
+        localMatch.username.toLowerCase() !== trimmedUsername.toLowerCase()
+      ) {
+        return {
+          ok: false,
+          error: 'El nombre de usuario no coincide con ese código de acceso.',
+        };
+      }
+
+      const localState = loadAccountAppState(localMatch.id);
+      await syncFullStateToCloud(codeHash, localMatch.username, localState);
+
+      const migratedAccount: UserAccount = {
+        ...localMatch,
+        codeHash,
+        pendingCloudSync: false,
+      };
+      upsertLocalAccount(migratedAccount);
+      setActiveAccountId(migratedAccount.id);
+
+      return { ok: true, account: migratedAccount, state: localState, source: 'migrated' };
+    }
+
     return {
       ok: false,
-      error: 'No encontramos ninguna cuenta con ese código en este dispositivo.',
+      error:
+        'No encontramos ninguna cuenta con ese código. Revisá que esté bien escrito; si la creaste antes de activar la nube, abrila una vez en el dispositivo original para sincronizarla.',
     };
-  }
-  if (
-    usernameInput &&
-    usernameInput.trim().length > 0 &&
-    match.username.toLowerCase() !== usernameInput.trim().toLowerCase()
-  ) {
+  } catch (error) {
+    if (isOfflineOrNetworkError(error)) {
+      if (localMatch) {
+        if (
+          trimmedUsername.length > 0 &&
+          localMatch.username.toLowerCase() !== trimmedUsername.toLowerCase()
+        ) {
+          return {
+            ok: false,
+            error: 'El nombre de usuario no coincide con ese código de acceso.',
+          };
+        }
+        const offlineAccount: UserAccount = { ...localMatch, codeHash };
+        upsertLocalAccount(offlineAccount);
+        setActiveAccountId(offlineAccount.id);
+        return {
+          ok: true,
+          account: offlineAccount,
+          state: loadAccountAppState(offlineAccount.id),
+          source: 'offline',
+        };
+      }
+      return {
+        ok: false,
+        error:
+          'Sin conexión para verificar el código en la nube. Conectate a internet e intentá nuevamente.',
+      };
+    }
+
+    console.error('Error logging in with recovery code:', error);
     return {
       ok: false,
-      error: 'El nombre de usuario no coincide con ese código de acceso.',
+      error: 'Ocurrió un error al buscar tu cuenta. Intentá nuevamente en unos segundos.',
     };
   }
-  setActiveAccountId(match.id);
-  return { ok: true, account: match };
 }
 
 export function loadAccountAppState(accountId: string): AppState {

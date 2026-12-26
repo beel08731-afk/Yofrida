@@ -1,0 +1,187 @@
+{
+  "entities": {
+    "Workspace": {
+      "title": "Workspace",
+      "description": "Cuenta y configuración de comedor Yofrida identificada por el hash SHA-256 de su código único de recuperación.",
+      "type": "object",
+      "properties": {
+        "codeHash": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$",
+          "minLength": 64,
+          "maxLength": 64,
+          "description": "Hash SHA-256 del código de recuperación normalizado."
+        },
+        "username": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 36,
+          "description": "Nombre de usuario elegido al crear la cuenta."
+        },
+        "cycleLabel": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60,
+          "description": "Etiqueta del ciclo lectivo vigente."
+        },
+        "monthLabel": {
+          "type": "string",
+          "maxLength": 30,
+          "description": "Mes opcional detectado desde una planilla Excel."
+        },
+        "tariffs": {
+          "type": "object",
+          "description": "Tarifas oficiales vigentes por categoría (Jardín, Primaria, Secundaria, Personal)."
+        },
+        "debtMethodByPerson": {
+          "type": "object",
+          "description": "Medio de pago preferido (Efectivo o Transferencia) por persona en Cuenta Corriente."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Marca temporal de creación establecida por el servidor."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Marca temporal de última actualización establecida por el servidor."
+        }
+      },
+      "required": ["codeHash", "username", "cycleLabel", "tariffs", "debtMethodByPerson", "createdAt", "updatedAt"]
+    },
+    "PersonRecord": {
+      "title": "PersonRecord",
+      "description": "Alumno o integrante del personal perteneciente al padrón del comedor.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "category": {
+          "type": "string",
+          "enum": ["Jardín", "Primaria", "Secundaria", "Personal"]
+        },
+        "course": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "category", "course", "name", "updatedAt"]
+    },
+    "AttendanceDay": {
+      "title": "AttendanceDay",
+      "description": "Marcas diarias de asistencia del comedor indexadas por fecha YYYY-MM-DD.",
+      "type": "object",
+      "properties": {
+        "date": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+          "minLength": 10,
+          "maxLength": 10
+        },
+        "marks": {
+          "type": "object",
+          "description": "Mapa de personId a código de asistencia ('C', 'L', 'A')."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["date", "marks", "updatedAt"]
+    },
+    "PaymentRecord": {
+      "title": "PaymentRecord",
+      "description": "Registro de cobro o pago de ticket diario o pase mensual.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "date": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+          "minLength": 10,
+          "maxLength": 10
+        },
+        "personId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "category": {
+          "type": "string",
+          "enum": ["Jardín", "Primaria", "Secundaria", "Personal"]
+        },
+        "course": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "personName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "concept": {
+          "type": "string",
+          "enum": ["Ticket Diario", "Pase Mensual"]
+        },
+        "quantity": {
+          "type": "number"
+        },
+        "method": {
+          "type": "string",
+          "enum": ["Efectivo", "Transferencia"]
+        },
+        "amount": {
+          "type": "number"
+        },
+        "note": {
+          "type": "string",
+          "maxLength": 240
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "date", "personId", "category", "course", "personName", "concept", "quantity", "method", "amount", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/workspaces/{codeHash}": {
+      "schema": { "$ref": "#/entities/Workspace" },
+      "description": "Cuenta de comedor Yofrida accesible únicamente conociendo el código de recuperación cuyo SHA-256 es codeHash (sin listado público)."
+    },
+    "/workspaces/{codeHash}/people/{personId}": {
+      "schema": { "$ref": "#/entities/PersonRecord" },
+      "description": "Padrón de alumnos y personal sincronizado entre dispositivos para el workspace."
+    },
+    "/workspaces/{codeHash}/attendance/{dateISO}": {
+      "schema": { "$ref": "#/entities/AttendanceDay" },
+      "description": "Asistencias diarias del comedor agrupadas por fecha YYYY-MM-DD."
+    },
+    "/workspaces/{codeHash}/payments/{paymentId}": {
+      "schema": { "$ref": "#/entities/PaymentRecord" },
+      "description": "Pagos y cobros registrados para el workspace."
+    }
+  }
+}
