@@ -1,7 +1,9 @@
 import React, { useState } from 'react';
 import {
+  AlertTriangle,
   ArrowRight,
   Check,
+  CloudCheck,
   Copy,
   Download,
   KeyRound,
@@ -12,8 +14,10 @@ import { AppState } from '../types';
 import {
   UserAccount,
   createAccountCloud,
+  formatRecoveryCodeDisplay,
   loadAccounts,
   loginWithCodeCloud,
+  normalizeCode,
   setActiveAccountId,
 } from '../utils/auth';
 import { YofridaMark } from './YofridaMark';
@@ -21,7 +25,11 @@ import { PWAInstallButton } from './PWAInstallButton';
 import { ThemeToggle } from './ThemeToggle';
 
 interface WelcomeAuthScreenProps {
-  onAuthenticated: (account: UserAccount, initialState?: AppState) => void;
+  onAuthenticated: (
+    account: UserAccount,
+    initialState?: AppState,
+    cloudInfo?: { synced: boolean; error?: string }
+  ) => void;
 }
 
 export const WelcomeAuthScreen: React.FC<WelcomeAuthScreenProps> = ({
@@ -38,6 +46,7 @@ export const WelcomeAuthScreen: React.FC<WelcomeAuthScreenProps> = ({
   const [isCreating, setIsCreating] = useState(false);
   const [createdAccount, setCreatedAccount] = useState<UserAccount | null>(null);
   const [createdSynced, setCreatedSynced] = useState(true);
+  const [createdCloudError, setCreatedCloudError] = useState<string | undefined>(undefined);
   const [copiedCode, setCopiedCode] = useState(false);
   const [confirmedSaved, setConfirmedSaved] = useState(false);
 
@@ -60,6 +69,7 @@ export const WelcomeAuthScreen: React.FC<WelcomeAuthScreenProps> = ({
       }
       setCreatedAccount(result.account);
       setCreatedSynced(result.synced);
+      setCreatedCloudError(result.cloudError);
       setConfirmedSaved(false);
       setCopiedCode(false);
     } finally {
@@ -112,21 +122,30 @@ export const WelcomeAuthScreen: React.FC<WelcomeAuthScreenProps> = ({
   const handleEnterSystem = () => {
     if (!createdAccount) return;
     setActiveAccountId(createdAccount.id);
-    onAuthenticated(createdAccount);
+    onAuthenticated(createdAccount, undefined, {
+      synced: createdSynced,
+      error: createdCloudError,
+    });
   };
 
   const handleLoginSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (isLoggingIn) return;
     setLoginError('');
+    const cleaned = normalizeCode(loginCode);
+    const normalizedDisplay = formatRecoveryCodeDisplay(cleaned);
+    setLoginCode(normalizedDisplay);
     setIsLoggingIn(true);
     try {
-      const result = await loginWithCodeCloud(loginCode, loginUsername);
+      const result = await loginWithCodeCloud(cleaned, loginUsername);
       if (!result.ok) {
         setLoginError(result.error);
         return;
       }
-      onAuthenticated(result.account, result.state);
+      onAuthenticated(result.account, result.state, {
+        synced: result.source !== 'offline',
+        error: result.cloudError,
+      });
     } finally {
       setIsLoggingIn(false);
     }
@@ -174,10 +193,27 @@ export const WelcomeAuthScreen: React.FC<WelcomeAuthScreenProps> = ({
               </p>
             </div>
 
-            {!createdSynced && (
-              <p className="mt-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
-                Cuenta creada sin conexión. Se guardará en la nube automáticamente apenas vuelvas a tener internet.
-              </p>
+            {createdSynced ? (
+              <div className="mt-3 flex items-start gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-800">
+                <CloudCheck className="mt-0.5 h-4 w-4 shrink-0" />
+                <span>
+                  Cuenta guardada en la nube. Ya podés usar este código en cualquier celular o computadora.
+                </span>
+              </div>
+            ) : (
+              <div className="mt-3 flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
+                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+                <div>
+                  <p className="font-semibold">
+                    Todavía no se guardó en la nube (pendiente de conexión).
+                  </p>
+                  {createdCloudError && (
+                    <p className="mt-0.5 break-words opacity-90">
+                      Detalle: {createdCloudError}
+                    </p>
+                  )}
+                </div>
+              </div>
             )}
 
             <div className="mt-3 grid grid-cols-2 gap-2">
@@ -326,11 +362,14 @@ export const WelcomeAuthScreen: React.FC<WelcomeAuthScreenProps> = ({
                     type="text"
                     value={loginCode}
                     onChange={(e) => {
-                      setLoginCode(e.target.value.toUpperCase());
+                      const raw = e.target.value.toUpperCase().replace(/[\s\u00A0\u200B-\u200D\uFEFF]+/g, '');
+                      setLoginCode(raw);
                       if (loginError) setLoginError('');
                     }}
                     placeholder="YOF-XXXX-XXXX-XXXX"
                     autoCapitalize="characters"
+                    autoCorrect="off"
+                    spellCheck={false}
                     required
                     disabled={isLoggingIn}
                     className="w-full min-h-[46px] rounded-lg border border-slate-300 bg-white px-3.5 font-mono text-base font-medium tracking-wider text-slate-900 placeholder:text-slate-400 focus:border-teal-600 focus:outline-none focus:ring-2 focus:ring-teal-600/20 disabled:opacity-60"

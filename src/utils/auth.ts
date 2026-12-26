@@ -3,8 +3,10 @@ import { buildSeedState, migrateAppState } from '../data/seed';
 import { generateId } from './format';
 import {
   createCloudWorkspace,
+  extractRealErrorMessage,
   fetchCloudWorkspace,
   hashRecoveryCode,
+  normalizeCodeForHash,
   syncFullStateToCloud,
 } from './cloudSync';
 
@@ -14,6 +16,7 @@ export interface UserAccount {
   code: string;
   codeHash?: string;
   pendingCloudSync?: boolean;
+  lastCloudSyncAt?: string;
   createdAt: string;
 }
 
@@ -40,7 +43,7 @@ function generateSegment(length: number): string {
 }
 
 export function normalizeCode(raw: string): string {
-  return raw.toUpperCase().replace(/[^A-Z0-9]/g, '');
+  return normalizeCodeForHash(raw);
 }
 
 export function formatRecoveryCodeDisplay(raw: string): string {
@@ -69,7 +72,7 @@ export function isOfflineOrNetworkError(error: unknown): boolean {
   if (typeof navigator !== 'undefined' && navigator.onLine === false) {
     return true;
   }
-  const msg = (error instanceof Error ? error.message : String(error)).toLowerCase();
+  const msg = extractRealErrorMessage(error).toLowerCase();
   const code =
     typeof error === 'object' && error !== null && 'code' in error
       ? String((error as { code?: unknown }).code || '').toLowerCase()
@@ -80,6 +83,8 @@ export function isOfflineOrNetworkError(error: unknown): boolean {
     code === 'network-request-failed' ||
     msg.includes('client is offline') ||
     msg.includes('unavailable') ||
+    msg.includes('deadline-exceeded') ||
+    msg.includes('tiempo de espera agotado') ||
     msg.includes('network') ||
     msg.includes('failed to fetch') ||
     msg.includes('offline')
@@ -145,7 +150,7 @@ export function setActiveAccountId(accountId: string | null): void {
 }
 
 export type CreateAccountResult =
-  | { ok: true; account: UserAccount; synced: boolean }
+  | { ok: true; account: UserAccount; synced: boolean; cloudError?: string }
   | { ok: false; error: string };
 
 export async function createAccountCloud(
@@ -175,15 +180,17 @@ export async function createAccountCloud(
   const initialState = buildSeedState();
 
   let synced = false;
+  let cloudError: string | undefined;
   try {
     await createCloudWorkspace(codeHash, username, initialState);
     synced = true;
   } catch (error) {
+    cloudError = extractRealErrorMessage(error);
+    console.error('Error creating cloud workspace:', cloudError, error);
     if (!isOfflineOrNetworkError(error)) {
-      console.error('Error creating cloud workspace:', error);
       return {
         ok: false,
-        error: 'No pudimos registrar tu cuenta en la nube. Intentá nuevamente en unos segundos.',
+        error: `No pudimos guardar tu cuenta en la nube: ${cloudError}`,
       };
     }
   }
@@ -194,13 +201,14 @@ export async function createAccountCloud(
     code,
     codeHash,
     pendingCloudSync: !synced,
+    lastCloudSyncAt: synced ? new Date().toISOString() : undefined,
     createdAt: new Date().toISOString(),
   };
 
   saveAccounts([...accounts, account]);
   saveAccountAppState(account.id, initialState);
 
-  return { ok: true, account, synced };
+  return { ok: true, account, synced, cloudError };
 }
 
 export type LoginAccountResult =
@@ -209,6 +217,7 @@ export type LoginAccountResult =
       account: UserAccount;
       state: AppState;
       source: 'cloud' | 'migrated' | 'offline';
+      cloudError?: string;
     }
   | { ok: false; error: string };
 
@@ -221,6 +230,7 @@ export async function loginWithCodeCloud(
     return { ok: false, error: 'Ingresá tu código de recuperación completo.' };
   }
 
+  const displayCode = formatRecoveryCodeDisplay(cleanCode);
   const trimmedUsername = (usernameInput || '').trim();
   const codeHash = await hashRecoveryCode(cleanCode);
   const localAccounts = loadAccounts();
@@ -243,9 +253,10 @@ export async function loginWithCodeCloud(
       const account: UserAccount = {
         id: localMatch ? localMatch.id : generateId('usr'),
         username: cloud.username,
-        code: localMatch ? localMatch.code : formatRecoveryCodeDisplay(codeInput),
+        code: localMatch ? formatRecoveryCodeDisplay(localMatch.code) : displayCode,
         codeHash,
         pendingCloudSync: false,
+        lastCloudSyncAt: new Date().toISOString(),
         createdAt: localMatch ? localMatch.createdAt : new Date().toISOString(),
       };
 
@@ -273,8 +284,10 @@ export async function loginWithCodeCloud(
 
       const migratedAccount: UserAccount = {
         ...localMatch,
+        code: formatRecoveryCodeDisplay(localMatch.code),
         codeHash,
         pendingCloudSync: false,
+        lastCloudSyncAt: new Date().toISOString(),
       };
       upsertLocalAccount(migratedAccount);
       setActiveAccountId(migratedAccount.id);
@@ -284,10 +297,10 @@ export async function loginWithCodeCloud(
 
     return {
       ok: false,
-      error:
-        'No encontramos ninguna cuenta con ese código. Revisá que esté bien escrito; si la creaste antes de activar la nube, abrila una vez en el dispositivo original para sincronizarla.',
+      error: `No encontramos ninguna cuenta con el código ${displayCode} en la nube. Verificá que el código sea correcto y que la cuenta ya se haya sincronizado desde el dispositivo original.`,
     };
   } catch (error) {
+    const realError = extractRealErrorMessage(error);
     if (isOfflineOrNetworkError(error)) {
       if (localMatch) {
         if (
@@ -299,7 +312,11 @@ export async function loginWithCodeCloud(
             error: 'El nombre de usuario no coincide con ese código de acceso.',
           };
         }
-        const offlineAccount: UserAccount = { ...localMatch, codeHash };
+        const offlineAccount: UserAccount = {
+          ...localMatch,
+          codeHash,
+          pendingCloudSync: true,
+        };
         upsertLocalAccount(offlineAccount);
         setActiveAccountId(offlineAccount.id);
         return {
@@ -307,19 +324,19 @@ export async function loginWithCodeCloud(
           account: offlineAccount,
           state: loadAccountAppState(offlineAccount.id),
           source: 'offline',
+          cloudError: realError,
         };
       }
       return {
         ok: false,
-        error:
-          'Sin conexión para verificar el código en la nube. Conectate a internet e intentá nuevamente.',
+        error: `No pudimos conectarnos a la nube para verificar ${displayCode}. Detalle: ${realError}`,
       };
     }
 
-    console.error('Error logging in with recovery code:', error);
+    console.error('Error logging in with recovery code:', realError, error);
     return {
       ok: false,
-      error: 'Ocurrió un error al buscar tu cuenta. Intentá nuevamente en unos segundos.',
+      error: `Error al buscar el código ${displayCode} en la nube: ${realError}`,
     };
   }
 }

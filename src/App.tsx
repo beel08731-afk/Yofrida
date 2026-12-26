@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   BarChart3,
   Check,
   ClipboardCheck,
@@ -24,6 +25,7 @@ import {
 } from './types';
 import {
   UserAccount,
+  formatRecoveryCodeDisplay,
   getActiveAccount,
   isOfflineOrNetworkError,
   loadAccountAppState,
@@ -32,6 +34,7 @@ import {
   upsertLocalAccount,
 } from './utils/auth';
 import {
+  extractRealErrorMessage,
   fetchCloudWorkspace,
   hashRecoveryCode,
   syncAttendanceDay,
@@ -52,6 +55,7 @@ import { getTodayISO } from './utils/format';
 import { YofridaMark } from './components/YofridaMark';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { OfflineIndicator } from './components/OfflineIndicator';
+import { CloudStatusBadge, CloudSyncStatus } from './components/CloudStatusBadge';
 import { ThemeToggle } from './components/ThemeToggle';
 import { WelcomeAuthScreen } from './components/WelcomeAuthScreen';
 import { CierreDiarioTab } from './components/tabs/CierreDiarioTab';
@@ -89,13 +93,24 @@ export default function App() {
   const [copiedCode, setCopiedCode] = useState(false);
   const [isSyncingNow, setIsSyncingNow] = useState(false);
   const [syncMessage, setSyncMessage] = useState<string | null>(null);
+  const [cloudStatus, setCloudStatus] = useState<CloudSyncStatus>(() => {
+    const active = getActiveAccount();
+    if (!active) return 'idle';
+    return active.pendingCloudSync ? 'offline' : 'idle';
+  });
+  const [cloudError, setCloudError] = useState<string | null>(null);
 
   const stateRef = useRef<AppState>(state);
+  const accountRef = useRef<UserAccount | null>(account);
   const codeHashRef = useRef<string | null>(account?.codeHash || null);
 
   useEffect(() => {
     stateRef.current = state;
   }, [state]);
+
+  useEffect(() => {
+    accountRef.current = account;
+  }, [account]);
 
   useEffect(() => {
     testConnection();
@@ -107,131 +122,211 @@ export default function App() {
     }
   }, [account, state]);
 
-  // Resolve codeHash and migrate legacy local/offline accounts to cloud once online
+  const markSyncedAccount = useCallback((base: UserAccount, hash: string) => {
+    const updated: UserAccount = {
+      ...base,
+      code: formatRecoveryCodeDisplay(base.code),
+      codeHash: hash,
+      pendingCloudSync: false,
+      lastCloudSyncAt: new Date().toISOString(),
+    };
+    upsertLocalAccount(updated);
+    accountRef.current = updated;
+    setAccount(updated);
+    setCloudStatus('synced');
+    setCloudError(null);
+    return updated;
+  }, []);
+
+  const markUnsyncedAccount = useCallback((base: UserAccount | null, err: unknown) => {
+    const realError = extractRealErrorMessage(err);
+    const offline = isOfflineOrNetworkError(err);
+    if (base) {
+      const updated: UserAccount = { ...base, pendingCloudSync: true };
+      upsertLocalAccount(updated);
+      accountRef.current = updated;
+      setAccount(updated);
+    }
+    setCloudStatus(offline ? 'offline' : 'error');
+    setCloudError(realError);
+    console.error('Cloud sync failed:', realError, err);
+    return { realError, offline };
+  }, []);
+
+  const hasAnyData = (s: AppState): boolean =>
+    s.people.length > 0 ||
+    s.payments.length > 0 ||
+    Object.keys(s.attendance || {}).length > 0;
+
+  // Always verify on app open (and reconnect) that this account & its data exist in the cloud
+  const verifyAndUploadCurrentAccount = useCallback(
+    async (target: UserAccount) => {
+      setCloudStatus('syncing');
+      setCloudError(null);
+      try {
+        const hash = await hashRecoveryCode(target.code);
+        codeHashRef.current = hash;
+
+        const cloud = await fetchCloudWorkspace(hash);
+        const localState = stateRef.current;
+
+        if (!cloud) {
+          // Account does NOT exist in the cloud yet: upload code & all local data automatically!
+          await syncFullStateToCloud(hash, target.username, localState);
+          markSyncedAccount(target, hash);
+          return;
+        }
+
+        // If local had pending offline changes OR cloud is empty while local has real data, push local up
+        if (target.pendingCloudSync || (!hasAnyData(cloud.state) && hasAnyData(localState))) {
+          await syncFullStateToCloud(hash, target.username, localState);
+        }
+
+        markSyncedAccount({ ...target, username: cloud.username || target.username }, hash);
+      } catch (err) {
+        markUnsyncedAccount(target, err);
+      }
+    },
+    [markSyncedAccount, markUnsyncedAccount]
+  );
+
   useEffect(() => {
     if (!account) {
       codeHashRef.current = null;
+      setCloudStatus('idle');
+      setCloudError(null);
       return;
     }
 
-    let cancelled = false;
-    (async () => {
-      try {
-        const hash = account.codeHash || (await hashRecoveryCode(account.code));
-        if (cancelled) return;
-        codeHashRef.current = hash;
+    verifyAndUploadCurrentAccount(account);
 
-        if (!account.codeHash || account.pendingCloudSync) {
-          const cloud = await fetchCloudWorkspace(hash);
-          if (cancelled) return;
-          if (!cloud) {
-            await syncFullStateToCloud(hash, account.username, stateRef.current);
-          }
-          const updated: UserAccount = {
-            ...account,
-            codeHash: hash,
-            pendingCloudSync: false,
-          };
-          upsertLocalAccount(updated);
-          if (!cancelled) setAccount(updated);
-        }
-      } catch (err) {
-        if (!isOfflineOrNetworkError(err)) {
-          console.error('Error verifying cloud workspace:', err);
-        }
+    const handleOnline = () => {
+      if (accountRef.current) {
+        verifyAndUploadCurrentAccount(accountRef.current);
       }
-    })();
-
-    return () => {
-      cancelled = true;
     };
+    window.addEventListener('online', handleOnline);
+    return () => {
+      window.removeEventListener('online', handleOnline);
+    };
+    // Only re-run automatically when switching accounts (not on every metadata save)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [account?.id]);
 
   const getCodeHash = useCallback(async (): Promise<string | null> => {
-    if (!account) return null;
+    const active = accountRef.current;
+    if (!active) return null;
     if (codeHashRef.current) return codeHashRef.current;
-    const hash = account.codeHash || (await hashRecoveryCode(account.code));
+    const hash = await hashRecoveryCode(active.code);
     codeHashRef.current = hash;
     return hash;
-  }, [account]);
-
-  const runCloudTask = useCallback((task: () => Promise<void>) => {
-    task().catch((err) => {
-      if (!isOfflineOrNetworkError(err)) {
-        console.error('Cloud sync failed:', err);
-      }
-    });
   }, []);
 
+  const runCloudTask = useCallback(
+    (task: () => Promise<void>) => {
+      setCloudStatus('syncing');
+      task()
+        .then(() => {
+          const active = accountRef.current;
+          const hash = codeHashRef.current;
+          if (active && hash) {
+            markSyncedAccount(active, hash);
+          } else {
+            setCloudStatus('synced');
+            setCloudError(null);
+          }
+        })
+        .catch((err) => {
+          markUnsyncedAccount(accountRef.current, err);
+        });
+    },
+    [markSyncedAccount, markUnsyncedAccount]
+  );
+
   const handleManualSync = async () => {
-    if (!account || isSyncingNow) return;
+    const active = accountRef.current;
+    if (!active || isSyncingNow) return;
     setIsSyncingNow(true);
     setSyncMessage(null);
+    setCloudStatus('syncing');
+    setCloudError(null);
     try {
       const hash = await getCodeHash();
       if (!hash) return;
 
-      if (account.pendingCloudSync) {
-        await syncFullStateToCloud(hash, account.username, stateRef.current, {
+      if (active.pendingCloudSync) {
+        await syncFullStateToCloud(hash, active.username, stateRef.current, {
           replacePeople: true,
           replaceAttendance: true,
           replacePayments: true,
         });
-        const updated: UserAccount = { ...account, codeHash: hash, pendingCloudSync: false };
-        upsertLocalAccount(updated);
-        setAccount(updated);
-        setSyncMessage('Cuenta subida y sincronizada en la nube.');
+        markSyncedAccount(active, hash);
+        setSyncMessage('Cuenta y datos subidos correctamente a la nube.');
         return;
       }
 
       const cloud = await fetchCloudWorkspace(hash);
       if (cloud) {
-        setState(cloud.state);
-        saveAccountAppState(account.id, cloud.state);
-        const updated: UserAccount = {
-          ...account,
-          username: cloud.username,
-          codeHash: hash,
-          pendingCloudSync: false,
-        };
-        upsertLocalAccount(updated);
-        setAccount(updated);
-        setSyncMessage('Datos actualizados desde la nube.');
+        if (!hasAnyData(cloud.state) && hasAnyData(stateRef.current)) {
+          await syncFullStateToCloud(hash, active.username, stateRef.current);
+          markSyncedAccount({ ...active, username: cloud.username }, hash);
+          setSyncMessage('Datos locales subidos a la nube.');
+        } else {
+          setState(cloud.state);
+          stateRef.current = cloud.state;
+          saveAccountAppState(active.id, cloud.state);
+          markSyncedAccount({ ...active, username: cloud.username }, hash);
+          setSyncMessage('Datos actualizados desde la nube.');
+        }
       } else {
-        await syncFullStateToCloud(hash, account.username, stateRef.current);
-        const updated: UserAccount = { ...account, codeHash: hash, pendingCloudSync: false };
-        upsertLocalAccount(updated);
-        setAccount(updated);
-        setSyncMessage('Respaldo inicial creado en la nube.');
+        await syncFullStateToCloud(hash, active.username, stateRef.current);
+        markSyncedAccount(active, hash);
+        setSyncMessage('Cuenta y respaldo subidos a la nube.');
       }
     } catch (err) {
-      if (isOfflineOrNetworkError(err)) {
-        setSyncMessage('Sin conexión. Tus datos siguen guardados en este dispositivo.');
-      } else {
-        setSyncMessage('No se pudo sincronizar ahora. Intentá nuevamente.');
-      }
+      const { realError, offline } = markUnsyncedAccount(active, err);
+      setSyncMessage(
+        offline
+          ? `Sin conexión. Detalle: ${realError}`
+          : `Error al sincronizar: ${realError}`
+      );
     } finally {
       setIsSyncingNow(false);
     }
   };
 
-  const handleAuthenticated = (nextAccount: UserAccount, initialState?: AppState) => {
+  const handleAuthenticated = (
+    nextAccount: UserAccount,
+    initialState?: AppState,
+    cloudInfo?: { synced: boolean; error?: string }
+  ) => {
     const loadedState = initialState || loadAccountAppState(nextAccount.id);
     setState(loadedState);
     stateRef.current = loadedState;
     codeHashRef.current = nextAccount.codeHash || null;
+    accountRef.current = nextAccount;
     setAccount(nextAccount);
     setActiveTab('config');
     setSyncMessage(null);
+    if (cloudInfo) {
+      setCloudStatus(cloudInfo.synced ? 'synced' : 'offline');
+      setCloudError(cloudInfo.error || null);
+    } else {
+      setCloudStatus(nextAccount.pendingCloudSync ? 'offline' : 'idle');
+      setCloudError(null);
+    }
   };
 
   const handleLogout = () => {
     setActiveAccountId(null);
     setAccount(null);
+    accountRef.current = null;
     codeHashRef.current = null;
     setShowAccountModal(false);
     setCopiedCode(false);
     setSyncMessage(null);
+    setCloudStatus('idle');
+    setCloudError(null);
   };
 
   const handleCopyAccountCode = async () => {
@@ -479,6 +574,15 @@ export default function App() {
         <div className="space-y-2.5 border-t border-slate-100 p-4">
           <PWAInstallButton />
           <ThemeToggle fullWidth />
+          <CloudStatusBadge
+            status={cloudStatus}
+            lastSyncedAt={account.lastCloudSyncAt}
+            errorText={cloudError}
+            onClick={() => {
+              setSyncMessage(null);
+              setShowAccountModal(true);
+            }}
+          />
 
           <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-2.5">
             <p className="truncate text-xs font-semibold text-slate-900">
@@ -487,7 +591,10 @@ export default function App() {
             <div className="mt-2 flex items-center gap-1.5">
               <button
                 type="button"
-                onClick={() => setShowAccountModal(true)}
+                onClick={() => {
+                  setSyncMessage(null);
+                  setShowAccountModal(true);
+                }}
                 className="flex-1 inline-flex min-h-[34px] items-center justify-center gap-1 rounded-md border border-slate-200 bg-white px-2 text-xs font-medium text-slate-700 hover:bg-slate-100 whitespace-nowrap cursor-pointer"
               >
                 <KeyRound className="h-3.5 w-3.5" />
@@ -519,8 +626,18 @@ export default function App() {
             Yofrida
           </span>
         </div>
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex items-center gap-1.5 shrink-0">
           <PWAInstallButton compact />
+          <CloudStatusBadge
+            compact
+            status={cloudStatus}
+            lastSyncedAt={account.lastCloudSyncAt}
+            errorText={cloudError}
+            onClick={() => {
+              setSyncMessage(null);
+              setShowAccountModal(true);
+            }}
+          />
           <ThemeToggle compact />
           <button
             type="button"
@@ -532,7 +649,7 @@ export default function App() {
             className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 text-xs font-medium text-slate-800 hover:bg-slate-100 whitespace-nowrap cursor-pointer"
           >
             <KeyRound className="h-3.5 w-3.5 text-teal-700" />
-            <span className="max-w-[84px] truncate">{account.username}</span>
+            <span className="max-w-[72px] truncate">{account.username}</span>
           </button>
         </div>
       </header>
@@ -541,6 +658,40 @@ export default function App() {
       <main className="lg:pl-60">
         <div className="mx-auto max-w-6xl px-4 pb-24 pt-5 sm:px-6 lg:px-8 lg:pb-12 lg:pt-8">
           <OfflineIndicator />
+
+          {(cloudStatus === 'error' || (cloudStatus === 'offline' && account.pendingCloudSync)) && (
+            <div
+              role="alert"
+              className={`no-print mb-4 flex flex-col gap-2 rounded-xl border px-3.5 py-2.5 text-xs sm:flex-row sm:items-center sm:justify-between ${
+                cloudStatus === 'error'
+                  ? 'border-red-200 bg-red-50 text-red-800'
+                  : 'border-amber-200 bg-amber-50 text-amber-800'
+              }`}
+            >
+              <div className="flex items-start gap-2 min-w-0">
+                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+                <div className="min-w-0">
+                  <p className="font-semibold">
+                    {cloudStatus === 'error'
+                      ? 'No se pudo guardar tu cuenta en la nube.'
+                      : 'Cuenta pendiente de subirse a la nube.'}
+                  </p>
+                  {cloudError && (
+                    <p className="mt-0.5 break-words opacity-90">{cloudError}</p>
+                  )}
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={isSyncingNow}
+                onClick={handleManualSync}
+                className="self-start sm:self-auto shrink-0 inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-current/25 bg-white/80 px-3 text-xs font-semibold hover:bg-white cursor-pointer disabled:opacity-60"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${isSyncingNow ? 'animate-spin' : ''}`} />
+                <span>{isSyncingNow ? 'Reintentando...' : 'Reintentar'}</span>
+              </button>
+            </div>
+          )}
 
           {activeTab === 'config' && (
             <TarifasAlumnosTab
@@ -661,17 +812,23 @@ export default function App() {
               </p>
             </div>
 
-            {account.pendingCloudSync && (
-              <p className="mt-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
-                Esta cuenta todavía no terminó de subirse a la nube. Tocá &quot;Sincronizar ahora&quot; cuando tengas conexión.
-              </p>
-            )}
-
-            {syncMessage && (
-              <p className="mt-3 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-700">
-                {syncMessage}
-              </p>
-            )}
+            <div className="mt-3 space-y-2">
+              <CloudStatusBadge
+                status={cloudStatus}
+                lastSyncedAt={account.lastCloudSyncAt}
+                errorText={cloudError}
+              />
+              {cloudError && (cloudStatus === 'error' || cloudStatus === 'offline') && (
+                <p className="break-words rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
+                  <strong>Error real:</strong> {cloudError}
+                </p>
+              )}
+              {syncMessage && (
+                <p className="break-words rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-700">
+                  {syncMessage}
+                </p>
+              )}
+            </div>
 
             <div className="mt-4 flex flex-col gap-2">
               <button
