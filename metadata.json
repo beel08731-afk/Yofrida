@@ -1,0 +1,6 @@
+{
+  "name": "Yofrida — Comedor Escuela Nueva",
+  "description": "PWA offline para administrar el comedor escolar, viandas, asistencia diaria, cobros y cuentas corrientes de Yofrida en Escuela Nueva.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

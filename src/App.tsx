@@ -1,0 +1,456 @@
+import React, { useEffect, useState } from 'react';
+import {
+  BarChart3,
+  Check,
+  ClipboardCheck,
+  Copy,
+  CreditCard,
+  KeyRound,
+  LogOut,
+  Settings,
+  Users,
+  Wallet,
+  X,
+} from 'lucide-react';
+import {
+  AppState,
+  AttendanceCode,
+  Payment,
+  PaymentMethod,
+  Person,
+  TabId,
+  TariffsMap,
+} from './types';
+import {
+  UserAccount,
+  getActiveAccount,
+  loadAccountAppState,
+  saveAccountAppState,
+  setActiveAccountId,
+} from './utils/auth';
+import {
+  ParsedYofridaWorkbook,
+  applyExcelImport,
+} from './utils/excelImport';
+import { buildSeedState } from './data/seed';
+import { getTodayISO } from './utils/format';
+import { YofridaMark } from './components/YofridaMark';
+import { PWAInstallButton } from './components/PWAInstallButton';
+import { OfflineIndicator } from './components/OfflineIndicator';
+import { WelcomeAuthScreen } from './components/WelcomeAuthScreen';
+import { CierreDiarioTab } from './components/tabs/CierreDiarioTab';
+import { RegistroDiarioTab } from './components/tabs/RegistroDiarioTab';
+import { CobrosPagosTab } from './components/tabs/CobrosPagosTab';
+import { CuentaCorrienteTab } from './components/tabs/CuentaCorrienteTab';
+import { FamiliaTab } from './components/tabs/FamiliaTab';
+import { TarifasAlumnosTab } from './components/tabs/TarifasAlumnosTab';
+
+interface NavItem {
+  id: TabId;
+  label: string;
+  shortLabel: string;
+  icon: React.ComponentType<{ className?: string }>;
+}
+
+const NAV_ITEMS: NavItem[] = [
+  { id: 'config', label: 'Tarifas y alumnos', shortLabel: 'Tarifas', icon: Settings },
+  { id: 'registro', label: 'Registro', shortLabel: 'Registro', icon: ClipboardCheck },
+  { id: 'cobros', label: 'Cobros y pagos', shortLabel: 'Cobros', icon: CreditCard },
+  { id: 'cuenta', label: 'Cuenta corriente', shortLabel: 'Cuenta', icon: Wallet },
+  { id: 'familia', label: 'Resumen familiar', shortLabel: 'Familia', icon: Users },
+  { id: 'cierre', label: 'Cierre diario', shortLabel: 'Cierre', icon: BarChart3 },
+];
+
+export default function App() {
+  const [account, setAccount] = useState<UserAccount | null>(() => getActiveAccount());
+  const [state, setState] = useState<AppState>(() => {
+    const active = getActiveAccount();
+    return active ? loadAccountAppState(active.id) : buildSeedState();
+  });
+  const [activeTab, setActiveTab] = useState<TabId>('config');
+  const [selectedDate, setSelectedDate] = useState<string>(() => getTodayISO());
+  const [showAccountModal, setShowAccountModal] = useState(false);
+  const [copiedCode, setCopiedCode] = useState(false);
+
+  useEffect(() => {
+    if (account) {
+      saveAccountAppState(account.id, state);
+    }
+  }, [account, state]);
+
+  const handleAuthenticated = (nextAccount: UserAccount) => {
+    setState(loadAccountAppState(nextAccount.id));
+    setAccount(nextAccount);
+    setActiveTab('config');
+  };
+
+  const handleLogout = () => {
+    setActiveAccountId(null);
+    setAccount(null);
+    setShowAccountModal(false);
+    setCopiedCode(false);
+  };
+
+  const handleCopyAccountCode = async () => {
+    if (!account) return;
+    try {
+      await navigator.clipboard.writeText(account.code);
+    } catch {
+      const ta = document.createElement('textarea');
+      ta.value = account.code;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      document.body.removeChild(ta);
+    }
+    setCopiedCode(true);
+    setTimeout(() => setCopiedCode(false), 2000);
+  };
+
+  const handleSetAttendance = (
+    dateISO: string,
+    personId: string,
+    code: AttendanceCode
+  ) => {
+    setState((prev) => {
+      const dayMap = { ...(prev.attendance[dateISO] || {}) };
+      if (code === '-') {
+        delete dayMap[personId];
+      } else {
+        dayMap[personId] = code;
+      }
+      return {
+        ...prev,
+        attendance: {
+          ...prev.attendance,
+          [dateISO]: dayMap,
+        },
+      };
+    });
+  };
+
+  const handleAddPayment = (payment: Payment) => {
+    setState((prev) => ({
+      ...prev,
+      payments: [...prev.payments, payment],
+    }));
+  };
+
+  const handleDeletePayment = (paymentId: string) => {
+    setState((prev) => ({
+      ...prev,
+      payments: prev.payments.filter((p) => p.id !== paymentId),
+    }));
+  };
+
+  const handleSetDebtMethod = (personId: string, method: PaymentMethod) => {
+    setState((prev) => ({
+      ...prev,
+      debtMethodByPerson: {
+        ...prev.debtMethodByPerson,
+        [personId]: method,
+      },
+    }));
+  };
+
+  const handleUpdateTariffs = (tariffs: TariffsMap) => {
+    setState((prev) => ({ ...prev, tariffs }));
+  };
+
+  const handleUpdateCycleLabel = (cycleLabel: string) => {
+    setState((prev) => ({ ...prev, cycleLabel }));
+  };
+
+  const handleAddPerson = (person: Person) => {
+    setState((prev) => ({ ...prev, people: [...prev.people, person] }));
+  };
+
+  const handleUpdatePerson = (updated: Person) => {
+    setState((prev) => ({
+      ...prev,
+      people: prev.people.map((p) => (p.id === updated.id ? updated : p)),
+    }));
+  };
+
+  const handleDeletePerson = (personId: string) => {
+    setState((prev) => ({
+      ...prev,
+      people: prev.people.filter((p) => p.id !== personId),
+    }));
+  };
+
+  const handleImportExcelWorkbook = (
+    parsed: ParsedYofridaWorkbook,
+    mode: 'replace' | 'merge'
+  ) => {
+    setState((prev) => applyExcelImport(prev, parsed, mode));
+    // Jump selectedDate to the most recent recorded date from the imported Excel if available
+    if (parsed.attendanceDates.length > 0) {
+      setSelectedDate(parsed.attendanceDates[parsed.attendanceDates.length - 1]);
+    }
+  };
+
+  const handleImportState = (nextState: AppState) => {
+    setState(nextState);
+  };
+
+  const handleResetCycleMovements = () => {
+    setState((prev) => ({
+      ...prev,
+      attendance: {},
+      payments: [],
+      debtMethodByPerson: {},
+    }));
+  };
+
+  if (!account) {
+    return <WelcomeAuthScreen onAuthenticated={handleAuthenticated} />;
+  }
+
+  return (
+    <div className="min-h-screen bg-slate-50 text-slate-900">
+      {/* Desktop Sidebar */}
+      <aside className="no-print fixed inset-y-0 left-0 z-30 hidden w-60 flex-col border-r border-slate-200 bg-white lg:flex">
+        <div className="flex items-center gap-3 border-b border-slate-100 px-5 py-4">
+          <YofridaMark size={34} className="shrink-0" />
+          <div className="min-w-0">
+            <p className="truncate text-base font-bold tracking-tight text-slate-900">
+              Yofrida
+            </p>
+            <p className="truncate text-xs text-slate-500">Escuela Nueva</p>
+          </div>
+        </div>
+
+        <nav className="flex-1 space-y-1 p-3" aria-label="Navegación principal">
+          {NAV_ITEMS.map((item) => {
+            const Icon = item.icon;
+            const active = activeTab === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setActiveTab(item.id)}
+                aria-current={active ? 'page' : undefined}
+                className={`flex w-full min-h-[44px] items-center gap-3 rounded-lg px-3 text-sm font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                  active
+                    ? 'bg-teal-50 text-teal-900 font-semibold'
+                    : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+                }`}
+              >
+                <Icon
+                  className={`h-[18px] w-[18px] shrink-0 ${
+                    active ? 'text-teal-700' : 'text-slate-400'
+                  }`}
+                />
+                <span className="truncate">{item.label}</span>
+              </button>
+            );
+          })}
+        </nav>
+
+        <div className="space-y-3 border-t border-slate-100 p-4">
+          <PWAInstallButton />
+
+          <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-2.5">
+            <p className="truncate text-xs font-semibold text-slate-900">
+              {account.username}
+            </p>
+            <div className="mt-2 flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setShowAccountModal(true)}
+                className="flex-1 inline-flex min-h-[34px] items-center justify-center gap-1 rounded-md border border-slate-200 bg-white px-2 text-xs font-medium text-slate-700 hover:bg-slate-100 whitespace-nowrap cursor-pointer"
+              >
+                <KeyRound className="h-3.5 w-3.5" />
+                <span>Mi código</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleLogout}
+                title="Cerrar sesión"
+                aria-label="Cerrar sesión"
+                className="inline-flex h-[34px] w-[34px] items-center justify-center rounded-md border border-slate-200 bg-white text-slate-600 hover:border-red-200 hover:bg-red-50 hover:text-red-700 cursor-pointer shrink-0"
+              >
+                <LogOut className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          </div>
+
+          <p className="text-[11px] text-slate-400">
+            Guardado offline · {state.people.length} registros
+          </p>
+        </div>
+      </aside>
+
+      {/* Mobile Compact Top Bar */}
+      <header className="no-print sticky top-0 z-30 flex h-[52px] items-center justify-between gap-2 border-b border-slate-200 bg-white/95 px-4 backdrop-blur-sm lg:hidden">
+        <div className="flex items-center gap-2.5 min-w-0">
+          <YofridaMark size={28} className="shrink-0" />
+          <span className="truncate text-base font-bold tracking-tight text-slate-900 whitespace-nowrap">
+            Yofrida
+          </span>
+        </div>
+        <div className="flex items-center gap-2 shrink-0">
+          <PWAInstallButton compact />
+          <button
+            type="button"
+            onClick={() => setShowAccountModal(true)}
+            aria-label="Ver cuenta y código de recuperación"
+            className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 text-xs font-medium text-slate-800 hover:bg-slate-100 whitespace-nowrap cursor-pointer"
+          >
+            <KeyRound className="h-3.5 w-3.5 text-teal-700" />
+            <span className="max-w-[84px] truncate">{account.username}</span>
+          </button>
+        </div>
+      </header>
+
+      {/* Main Content */}
+      <main className="lg:pl-60">
+        <div className="mx-auto max-w-6xl px-4 pb-24 pt-5 sm:px-6 lg:px-8 lg:pb-12 lg:pt-8">
+          <OfflineIndicator />
+
+          {activeTab === 'config' && (
+            <TarifasAlumnosTab
+              state={state}
+              onUpdateTariffs={handleUpdateTariffs}
+              onUpdateCycleLabel={handleUpdateCycleLabel}
+              onAddPerson={handleAddPerson}
+              onUpdatePerson={handleUpdatePerson}
+              onDeletePerson={handleDeletePerson}
+              onImportExcelWorkbook={handleImportExcelWorkbook}
+              onImportState={handleImportState}
+              onResetCycleMovements={handleResetCycleMovements}
+            />
+          )}
+
+          {activeTab === 'registro' && (
+            <RegistroDiarioTab
+              state={state}
+              selectedDate={selectedDate}
+              onChangeDate={setSelectedDate}
+              onSetAttendance={handleSetAttendance}
+            />
+          )}
+
+          {activeTab === 'cobros' && (
+            <CobrosPagosTab
+              state={state}
+              selectedDate={selectedDate}
+              onAddPayment={handleAddPayment}
+              onDeletePayment={handleDeletePayment}
+            />
+          )}
+
+          {activeTab === 'cuenta' && (
+            <CuentaCorrienteTab
+              state={state}
+              onSetDebtMethod={handleSetDebtMethod}
+            />
+          )}
+
+          {activeTab === 'familia' && <FamiliaTab state={state} />}
+
+          {activeTab === 'cierre' && (
+            <CierreDiarioTab
+              state={state}
+              selectedDate={selectedDate}
+              onChangeDate={setSelectedDate}
+            />
+          )}
+        </div>
+      </main>
+
+      {/* Mobile Fixed Bottom Navigation */}
+      <nav
+        aria-label="Navegación inferior"
+        className="no-print fixed bottom-0 left-0 right-0 z-40 border-t border-slate-200 bg-white/95 backdrop-blur-sm pb-safe lg:hidden"
+      >
+        <div className="grid h-16 grid-cols-6 items-stretch">
+          {NAV_ITEMS.map((item) => {
+            const Icon = item.icon;
+            const active = activeTab === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setActiveTab(item.id)}
+                aria-current={active ? 'page' : undefined}
+                className={`flex flex-col items-center justify-center gap-0.5 px-0.5 transition-colors cursor-pointer ${
+                  active ? 'text-teal-700' : 'text-slate-500 hover:text-slate-900'
+                }`}
+              >
+                <Icon className={`h-5 w-5 shrink-0 ${active ? 'stroke-[2.25]' : 'stroke-[1.75]'}`} />
+                <span
+                  className={`text-[10px] leading-tight tracking-tight whitespace-nowrap ${
+                    active ? 'font-semibold' : 'font-medium'
+                  }`}
+                >
+                  {item.shortLabel}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      </nav>
+
+      {/* Account & Recovery Code Modal */}
+      {showAccountModal && (
+        <div
+          className="no-print fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="account-modal-title"
+        >
+          <div className="w-full max-w-sm rounded-2xl border border-slate-200 bg-white p-5 shadow-lg">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h2 id="account-modal-title" className="text-base font-bold text-slate-900">
+                  Mi cuenta
+                </h2>
+                <p className="text-sm text-slate-600">{account.username}</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowAccountModal(false)}
+                aria-label="Cerrar ventana"
+                className="inline-flex h-9 w-9 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="mt-4 rounded-xl border border-teal-200 bg-teal-50/70 p-4 text-center">
+              <p className="text-xs font-medium text-teal-800">
+                Código para volver a ingresar
+              </p>
+              <p className="mt-1.5 select-all font-mono text-2xl font-semibold tracking-wider text-teal-950 tabular-nums">
+                {account.code}
+              </p>
+            </div>
+
+            <div className="mt-4 flex flex-col gap-2">
+              <button
+                type="button"
+                onClick={handleCopyAccountCode}
+                className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-lg bg-teal-700 px-4 text-sm font-semibold text-white hover:bg-teal-800 cursor-pointer"
+              >
+                {copiedCode ? <Check className="h-4 w-4" /> : <Copy className="h-4 w-4" />}
+                <span>{copiedCode ? 'Código copiado' : 'Copiar código'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleLogout}
+                className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-lg border border-red-200 bg-red-50 px-4 text-sm font-medium text-red-700 hover:bg-red-100 cursor-pointer"
+              >
+                <LogOut className="h-4 w-4" />
+                <span>Cerrar sesión</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
