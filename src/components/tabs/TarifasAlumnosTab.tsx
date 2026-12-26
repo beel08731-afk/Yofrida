@@ -281,39 +281,13 @@ export const TarifasAlumnosTab: React.FC<TarifasAlumnosTabProps> = ({
 
       {/* Roster CRUD */}
       <section className="rounded-xl border border-slate-200 bg-white p-4 sm:p-6">
-        <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-          <h2 className="text-base font-semibold text-slate-900">
-            Padrón de alumnos y personal (
-            {rosterSearch || onlyDuplicates
-              ? `${filteredPeople.length} de ${state.people.length}`
-              : state.people.length}
-            )
-          </h2>
-
-          {state.people.length > 0 && (
-            <div className="relative w-full sm:w-72">
-              <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
-              <input
-                type="text"
-                aria-label="Buscar en padrón"
-                value={rosterSearch}
-                onChange={(e) => setRosterSearch(e.target.value)}
-                placeholder="Buscar alumno, curso o rol..."
-                className="w-full min-h-[40px] rounded-lg border border-slate-300 bg-white pl-9 pr-9 text-sm text-slate-900 placeholder:text-slate-400 focus:border-teal-600 focus:outline-none focus:ring-2 focus:ring-teal-600/20"
-              />
-              {rosterSearch && (
-                <button
-                  type="button"
-                  onClick={() => setRosterSearch('')}
-                  aria-label="Limpiar búsqueda"
-                  className="absolute right-1.5 top-1/2 inline-flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded-md text-slate-400 hover:bg-slate-100 cursor-pointer"
-                >
-                  <X className="h-4 w-4" />
-                </button>
-              )}
-            </div>
-          )}
-        </div>
+        <h2 className="text-base font-semibold text-slate-900">
+          Padrón de alumnos y personal (
+          {rosterSearch || onlyDuplicates
+            ? `${filteredPeople.length} de ${state.people.length}`
+            : state.people.length}
+          )
+        </h2>
 
         {duplicateInfo.summary.length > 0 && (
           <div
@@ -415,6 +389,38 @@ export const TarifasAlumnosTab: React.FC<TarifasAlumnosTabProps> = ({
             </span>
           </p>
         )}
+
+        {/* Always-visible search bar with magnifying glass icon directly above the table */}
+        <div className="mt-4 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+          <div className="relative flex-1">
+            <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+            <input
+              id="roster-search"
+              type="text"
+              aria-label="Buscar por nombre en el padrón"
+              value={rosterSearch}
+              onChange={(e) => setRosterSearch(e.target.value)}
+              placeholder="Buscar por nombre, curso o categoría..."
+              className="w-full min-h-[44px] rounded-lg border border-slate-300 bg-white pl-10 pr-10 text-sm text-slate-900 placeholder:text-slate-400 focus:border-teal-600 focus:outline-none focus:ring-2 focus:ring-teal-600/20"
+            />
+            {rosterSearch && (
+              <button
+                type="button"
+                onClick={() => setRosterSearch('')}
+                aria-label="Limpiar búsqueda"
+                className="absolute right-2 top-1/2 inline-flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded-md text-slate-400 hover:bg-slate-100 cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            )}
+          </div>
+          {rosterSearch && (
+            <span className="text-xs font-medium text-slate-500 whitespace-nowrap tabular-nums">
+              {filteredPeople.length}{' '}
+              {filteredPeople.length === 1 ? 'resultado' : 'resultados'}
+            </span>
+          )}
+        </div>
 
         <div className="mt-4 overflow-x-auto rounded-lg border border-slate-200">
           <table className="w-full min-w-[560px] border-collapse text-left text-sm">
